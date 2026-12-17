@@ -1,10 +1,9 @@
 services:
-  bot-bradesco:
+  bot-proativo:
     build: .
-    container_name: bot-telegram-bradesco
+    container_name: bot-telegram-proativo
     restart: always
     env_file:
       - .env
     volumes:
-      - ~/docker/bot-bradesco/Bradesco Migrações Ticket.csv:/usr/src/app/Bradesco Migrações Ticket.csv
-      - ~/docker/bot-bradesco/Bradesco_Fase_2.csv:/usr/src/app/Bradesco_Fase_2.csv
+      - ./data:/usr/src/app/data

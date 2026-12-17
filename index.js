@@ -2,6 +2,7 @@ require('dotenv').config();
 const { Telegraf } = require('telegraf');
 const axios = require('axios');
 const fs = require('fs');
+const path = require('path');
 const csv = require('csv-parser');
 
 const bot = new Telegraf(process.env.TELEGRAM_TOKEN);
@@ -13,282 +14,253 @@ const api = axios.create({
     }
 });
 
+const DATA_DIR = path.join(__dirname, 'data');
+const CSV_PATH = path.join(DATA_DIR, 'output.csv');
+const CHAT_AUTORIZADO = process.env.CHAT_ID_AUTORIZADO ? String(process.env.CHAT_ID_AUTORIZADO).trim() : null;
+
 const LISTA_CC = [
-    "rodrigo.felizardo@claro.com.br",
-    "gilson.carlos@claro.com.br",
-    "jorge.apolinario.terceiros@claro.com.br",
-    "edgar.assuncao@claro.com.br",
-    "horacio.barros@claro.com.br",
+    "caesdwan@primesys.com.br",
+    "luiz.carlossantos@claro.com.br",
+    "washington.delanio@claro.com.br",
+    "felipe.a.pereira@globalhitss.com.br",
+    "op.osasco@primesys.com.br",
     "atendimento@gowifi.com.br"
 ];
 
-// --- BUSCA FASE 1 (Bradesco Migrações Ticket.csv) ---
-async function buscarFase1(alvo) {
+if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+}
+
+function normalizarDigitos(valor) {
+    return String(valor || '').replace(/\D/g, '').replace(/^0+/, '');
+}
+
+function contarRegistrosCsv(caminho) {
     return new Promise((resolve) => {
-        let encontrada = null;
-        const alvoLimpo = String(alvo).replace(/\D/g, '').replace(/^0+/, '');
-        const caminhoArquivo = 'Bradesco Migrações Ticket.csv';
+        let count = 0;
+        if (!fs.existsSync(caminho)) return resolve(0);
 
-        if (!fs.existsSync(caminhoArquivo)) return resolve(null);
-
-        const stream = fs.createReadStream(caminhoArquivo, { encoding: 'utf8' })
+        fs.createReadStream(caminho, { encoding: 'utf16le' })
             .pipe(csv({
-                separator: ',',
+                separator: '\t',
                 mapHeaders: ({ header }) => header ? header.replace(/^\ufeff/, '').trim() : header
             }))
             .on('data', (row) => {
-                const juncaoRaw = row['JUNÇÃO SERVIÇO'] || row['JUNCAO SERVIÇO'] || row['JUNÇAO'] || row['JUNCAO'] || '';
-                const juncaoCsv = String(juncaoRaw).replace(/\D/g, '').replace(/^0+/, '');
-
-                if (juncaoCsv && juncaoCsv === alvoLimpo) {
-                    encontrada = {
-                        fase: 1,
-                        juncao: String(juncaoRaw).trim(),
-                        nome: row['NOME JUNÇÃO SERVIÇO'] || row['NOME JUNCAO SERVIÇO'] || row['NOME FANTASIA'] || 'N/A',
-                        rua: row['ENDERECO-PONTA B'] || row['ENDEREÇO-PONTA B'] || row['Logradouro'] || '',
-                        numero: row['NUMERO-PONTA B'] || row['NÚMERO-PONTA B'] || row['Número'] || row['Numero'] || 'S/N',
-                        bairro: row['BAIRRO-PONTA B'] || row['Bairro'] || 'N/A',
-                        cidade: row['LOCALIDADE-PONTA B'] || row['Cidade'] || '',
-                        uf: row['ESTADO-PONTA B'] || row['UF'] || '',
-                        cep: row['CEP-PONTA B'] || row['CEP'] || 'N/A'
-                    };
-                    stream.destroy();
+                if (row['Identificador Primesys'] || row['Identificador TT Cliente'] || row['Junção Serviço']) {
+                    count++;
                 }
             })
-            .on('end', () => resolve(encontrada))
-            .on('error', (err) => {
-                console.error("❌ Erro ao ler CSV Fase 1:", err);
-                resolve(null);
-            })
-            .on('close', () => resolve(encontrada));
+            .on('end', () => resolve(count))
+            .on('error', () => resolve(0));
     });
 }
 
-// --- BUSCA FASE 2 (Bradesco_Fase_2.csv) ---
-async function buscarFase2(alvo) {
-    return new Promise((resolve) => {
-        let encontrada = null;
-        const alvoLimpo = String(alvo).replace(/\D/g, '').replace(/^0+/, '');
-        const caminhoArquivo = 'Bradesco_Fase_2.csv';
+// Busca primeiro por Identificador Primesys / TT Cliente; se não achar, busca por Junção / Junção Serviço
+function buscarPorIdentificadorOuJuncao(termoAlvo) {
+    return new Promise((resolve, reject) => {
+        if (!fs.existsSync(CSV_PATH)) {
+            return reject(new Error('Base output.csv não encontrada. Envie a planilha no grupo primeiro.'));
+        }
 
-        if (!fs.existsSync(caminhoArquivo)) return resolve(null);
+        const alvoUpper = String(termoAlvo).trim().toUpperCase();
+        const alvoDigitos = normalizarDigitos(termoAlvo);
 
-        const stream = fs.createReadStream(caminhoArquivo, { encoding: 'utf8' })
+        let matchPorId = null;
+        let matchPorJuncao = null;
+
+        fs.createReadStream(CSV_PATH, { encoding: 'utf16le' })
             .pipe(csv({
-                separator: ';', // Ajustado para ponto e vírgula
+                separator: '\t',
                 mapHeaders: ({ header }) => header ? header.replace(/^\ufeff/, '').trim() : header
             }))
             .on('data', (row) => {
-                const juncaoSimples = row['JUNÇAO'] || row['JUNCAO'] || '';
-                const juncaoServico = row['JUNÇÃO SERVIÇO'] || row['JUNCAO SERVIÇO'] || '';
-                
-                const csv1 = String(juncaoSimples).replace(/\D/g, '').replace(/^0+/, '');
-                const csv2 = String(juncaoServico).replace(/\D/g, '').replace(/^0+/, '');
+                const idPrimesys = String(row['Identificador Primesys'] || '').trim().toUpperCase();
+                const idTTCliente = String(row['Identificador TT Cliente'] || '').trim().toUpperCase();
 
-                if ((csv1 && csv1 === alvoLimpo) || (csv2 && csv2 === alvoLimpo)) {
-                    const tipoLog = row['Tipo Logradouro'] ? row['Tipo Logradouro'].trim() : '';
-                    const log = row['Logradouro'] ? row['Logradouro'].trim() : '';
-                    const ruaFormatada = tipoLog ? `${tipoLog} ${log}` : log;
+                if (!matchPorId && (idPrimesys === alvoUpper || idTTCliente === alvoUpper)) {
+                    matchPorId = row;
+                }
 
-                    encontrada = {
-                        fase: 2,
-                        juncao: juncaoSimples || juncaoServico || alvo,
-                        nome: row['NOME FANTASIA'] ? row['NOME FANTASIA'].trim() : 'N/A',
-                        endereco: `${ruaFormatada}, ${row['Número'] || row['Numero'] || 'S/N'} - ${row['Bairro'] || ''}, ${row['Cidade'] || ''} - ${row['UF'] || ''}`,
-                        rua: ruaFormatada,
-                        numero: row['Número'] || row['Numero'] ? (row['Número'] || row['Numero']).trim() : 'S/N',
-                        bairro: row['Bairro'] ? row['Bairro'].trim() : 'N/A',
-                        cidade: row['Cidade'] ? row['Cidade'].trim() : '',
-                        uf: row['UF'] ? row['UF'].trim() : '',
-                        cep: row['CEP'] ? row['CEP'].trim() : 'N/A'
-                    };
-                    stream.destroy();
+                if (!matchPorJuncao && alvoDigitos) {
+                    const juncaoServicoDig = normalizarDigitos(row['Junção Serviço']);
+                    const juncaoRawDig = normalizarDigitos(row['Junção']);
+                    if ((juncaoServicoDig && juncaoServicoDig === alvoDigitos) ||
+                        (juncaoRawDig && juncaoRawDig === alvoDigitos)) {
+                        matchPorJuncao = row;
+                    }
                 }
             })
-            .on('end', () => resolve(encontrada))
-            .on('error', (err) => {
-                console.error("❌ Erro ao ler CSV Fase 2:", err);
-                resolve(null);
-            })
-            .on('close', () => resolve(encontrada));
+            .on('end', () => resolve(matchPorId || matchPorJuncao))
+            .on('error', (err) => reject(err));
     });
 }
 
-async function buscarNoCsv(juncaoAlvo) {
-    const alvo = String(juncaoAlvo).trim();
-    
-    let dados = await buscarFase1(alvo);
-    if (!dados) {
-        dados = await buscarFase2(alvo);
+function montarDescricaoHtml(row, conclusaoCustom) {
+    const primeId = (row['PRIME Id'] || '').trim();
+    const nomeFantasia = (row['Nome Fantasia'] || '').trim();
+    const chamadoInterno = (row['Identificador Primesys'] || row['Identificador TT Cliente'] || '').trim();
+    const nomeLogico = (row['Nome Lógico/Ramal'] || '').trim();
+    const descSiebel = (row['Descrição'] || '').trim();
+
+    let corpo = descSiebel;
+
+    if (corpo) {
+        if (/Chamado interno\s*:\s*(?=Nome Lógico)/i.test(corpo) && chamadoInterno) {
+            corpo = corpo.replace(
+                /Chamado interno\s*:\s*/i,
+                `Chamado interno : ${chamadoInterno} `
+            );
+        }
+
+        if (conclusaoCustom) {
+            if (/Colusão da análise\s*:.*$/i.test(corpo)) {
+                corpo = corpo.replace(/Colusão da análise\s*:.*$/i, `Conclusão da análise : ${conclusaoCustom}`);
+            } else if (/Conclusão da análise\s*:.*$/i.test(corpo)) {
+                corpo = corpo.replace(/Conclusão da análise\s*:.*$/i, `Conclusão da análise : ${conclusaoCustom}`);
+            } else {
+                corpo += `<br>Conclusão da análise : ${conclusaoCustom}`;
+            }
+        }
+
+        const rotulos = [
+            'Cliente', 'Chamado interno', 'Nome Lógico/Ramal', 'Solução Id',
+            'Telefone', 'Link', 'Reclamação', 'Acionamento\\(s\\)',
+            'Agendamento', 'E-mail', 'Expediente', 'Endereço',
+            'Colusão da análise', 'Conclusão da análise'
+        ];
+        const regexRotulos = new RegExp(`\\s+(?=(?:${rotulos.join('|')})\\s*:)`, 'gi');
+        corpo = corpo.replace(regexRotulos, '<br>');
+
+        return corpo;
     }
-    
-    return dados;
+
+    const logradouro = `${row['Tipo Log'] || ''} ${row['Logradouro'] || ''}`.trim();
+    const numero = (row['Número'] || 'S/N').trim();
+    const cidade = (row['Cidade'] || '').trim();
+    const uf = (row['Estado'] || '').trim();
+    const conclusaoFinal = conclusaoCustom || 'ABERTO CHAMADO PARA GOWIFI';
+
+    return (
+        `Cliente : ${primeId}  ${nomeFantasia}<br>` +
+        `Chamado interno : ${chamadoInterno}<br>` +
+        `Nome Lógico/Ramal : ${nomeLogico}<br>` +
+        `Endereço : ${logradouro}, Nº ${numero} - ${cidade} - ${uf}<br>` +
+        `Conclusão da análise : ${conclusaoFinal}`
+    );
 }
 
-// ---------------- COMANDO /bradesco (REMOTO) ----------------
-bot.command('bradesco', async (ctx) => {
-    const msg = ctx.message.text.trim().split(/\s+/);
-    if (msg.length < 2) return ctx.reply('⚠️ Use: /bradesco [Junção]');
+// Upload automático da planilha .csv no grupo (sem comando)
+bot.on('document', async (ctx) => {
+    if (CHAT_AUTORIZADO && String(ctx.chat.id) !== CHAT_AUTORIZADO) return;
 
-    const juncao = msg[1];
-    ctx.reply(`⏳ Criando ticket para: ${juncao}...`);
+    const doc = ctx.message.document;
+    if (!doc || !doc.file_name || !doc.file_name.toLowerCase().endsWith('.csv')) {
+        return;
+    }
+
+    const msgStatus = await ctx.reply(`📥 Recebendo base "${doc.file_name}"...`);
 
     try {
-        const dados = await buscarNoCsv(juncao);
-        if (!dados) return ctx.reply(`❌ Junção ${juncao} não encontrada nas planilhas.`);
+        const fileLink = await ctx.telegram.getFileLink(doc.file_id);
+        const response = await axios.get(fileLink.href, { responseType: 'stream' });
 
-        const payload = {
-            subject: `Bradesco Migração - REMOTO - Agência: ${juncao} - ${dados.nome}`,
-            email: "diego.novais@claro.com.br",
-            cc_emails: LISTA_CC,
-            priority: 1, 
-            status: 3, 
-            type: "BRADESCO MIGRADO",
-            group_id: 47000659864,
-            description: `Abaixo dados do Atendimento remoto - Bradesco Migração - Agência: ${juncao}<br><br> Endereço: ${dados.rua}, ${dados.numero}, ${dados.cidade}, ${dados.uf}<br>`,
-            custom_fields: {
-                cf_tipo_de_atendimento: "Remoto",
-                cf_localidade: String(dados.juncao),
-                cf_ocorreu_sada_no_estoque: false, 
-                cf_se_ocorreu_sada_estoque_informar_o_id: "ñ",
-                cf_ticket_interno_clienteoperadora: "ñ"
-            }
-        };
+        const writer = fs.createWriteStream(CSV_PATH);
+        response.data.pipe(writer);
 
-        const res = await api.post('/tickets', payload);
-        ctx.reply(`✅ Ticket REMOTO #${res.data.id} criado!\n📍 Agência: ${juncao} - ${dados.nome}\n🔗 https://${process.env.FRESHDESK_DOMAIN}.freshdesk.com/a/tickets/${res.data.id}`);
-    } catch (error) {
-        console.error("❌ Erro /bradesco:", error.response?.data || error.message);
-        ctx.reply(`❌ Erro Freshdesk: ${JSON.stringify(error.response?.data?.errors || error.message)}`);
+        await new Promise((resolve, reject) => {
+            writer.on('finish', resolve);
+            writer.on('error', reject);
+        });
+
+        const total = await contarRegistrosCsv(CSV_PATH);
+        await ctx.telegram.editMessageText(
+            ctx.chat.id,
+            msgStatus.message_id,
+            null,
+            `✅ Base Proativa atualizada com sucesso!\n📊 Registros carregados: ${total}`
+        );
+    } catch (err) {
+        console.error('❌ Erro ao atualizar CSV:', err.message);
+        await ctx.telegram.editMessageText(
+            ctx.chat.id,
+            msgStatus.message_id,
+            null,
+            `❌ Falha ao atualizar a base CSV: ${err.message}`
+        );
     }
 });
 
-// ---------------- COMANDO /fase2 (CAMPO) ----------------
-bot.command('fase2', async (ctx) => {
-    const msg = ctx.message.text.trim().split(/\s+/);
-    if (msg.length < 2) return ctx.reply('⚠️ Use: /fase2 [Junção]');
+// Comando /proativo <Identificador Primesys ou Junção> [Conclusão Opcional]
+bot.command('proativo', async (ctx) => {
+    if (CHAT_AUTORIZADO && String(ctx.chat.id) !== CHAT_AUTORIZADO) return;
 
-    const juncao = msg[1];
-    ctx.reply(`⏳ Criando ticket FASE 2 para: ${juncao}...`);
+    const partes = ctx.message.text.trim().split(/\s+/);
+    if (partes.length < 2) {
+        return ctx.reply('⚠️ Use: /proativo [Identificador Primesys ou Junção]');
+    }
+
+    const termoAlvo = partes[1].trim();
+    const conclusaoCustom = partes.slice(2).join(' ').trim();
+
+    await ctx.reply(`⏳ Criando ticket PROATIVO para: ${termoAlvo}...`);
 
     try {
-        let dados = await buscarFase2(juncao);
-        if (!dados) {
-            dados = await buscarNoCsv(juncao);
+        const row = await buscarPorIdentificadorOuJuncao(termoAlvo);
+        if (!row) {
+            return ctx.reply(`❌ Identificador ou junção "${termoAlvo}" não encontrado no output.csv atual.`);
         }
 
-        if (!dados) return ctx.reply(`❌ Junção ${juncao} não encontrada nas planilhas.`);
+        const primeId = (row['PRIME Id'] || '').trim();
+        const nomeFantasia = (row['Nome Fantasia'] || '').trim();
+        const chamadoInterno = (row['Identificador Primesys'] || row['Identificador TT Cliente'] || '').trim();
+        const juncao = String(row['Junção Serviço'] || '').replace(/\D/g, '').trim();
+        const uf = String(row['Estado'] || '').trim().toUpperCase();
 
-        const descriptionHtml = `Abaixo dados para Bradesco Fase 2 - CAMPO - Agência: ${juncao}<br>` +
-            `Endereço: ${dados.rua}, ${dados.numero}, ${dados.cidade}, ${dados.uf}<br>` +
-            `Técnico GOWIFI<br><br>` +
-            `<b>Cliente:</b> BRADESCO - Fase 2<br>` +
-            `<b>Localidade:</b> ${dados.juncao} - ${dados.nome}<br>` +
-            `<b>Serviço:</b> INSTALAÇÃO<br>` +
-            `<b>Operadora:</b> CLARO EMPRESAS<br>` +
-            `<b>Endereço:</b> ${dados.rua}, ${dados.numero}<br>` +
-            `<b>Bairro:</b> ${dados.bairro}<br>` +
-            `<b>Cidade:</b> ${dados.cidade}<br>` +
-            `<b>UF:</b> ${dados.uf}<br>` +
-            `<b>CEP:</b> ${dados.cep}<br>` +
-            `<b>DATA/HORA:</b><br>` +
-            `<b>Ticket:</b> <br>` +
-            `<b>OBS:</b> Levar notebook, 4g, patch cords (para testar o link), ferramentas (chave de fenda/Philips, buchas e parafusos), escada.<br>` +
-            `<b>Equipamentos a serem instalados:</b> Roteador Mikrotik no Rack do Projeto / Antena Unifi na área de atendimento a clientes<br>` +
-            `<b>CONTATO:</b> GER. ADM`;
+        const localidadeTexto = `${primeId}   ${nomeFantasia}`.trim();
+        const agenciaExibicao = juncao ? `${juncao} - ${nomeFantasia}` : localidadeTexto;
+        const assunto = `ABERTURA DE CHAMADO PROATIVO:  ${localidadeTexto}`;
+
+        const tags = [
+            "BRADESCO",
+            "SUPORTE",
+            "CLARO EMPRESAS",
+            "ABERTURA CHAMADO BRADESCO",
+            "PRIMESYS"
+        ];
+        if (juncao) tags.push(`JUNÇÃO ${juncao}`);
+        if (uf) tags.push(`UF:${uf}`);
 
         const payload = {
-            subject: `Bradesco Fase 2 - Agência: ${juncao} - ${dados.nome}`,
-            email: "diego.novais@claro.com.br",
+            subject: assunto,
+            email: "gabriel.andrade@globalhitss.com.br",
             cc_emails: LISTA_CC,
-            priority: 1, 
-            status: 3, 
+            priority: 1, // Baixa
+            status: 3,   // Pendente
             type: "BRADESCO",
-            group_id: 47000659864,
-            description: descriptionHtml,
+            group_id: 47000643317, // SUPORTE
+            tags,
+            description: montarDescricaoHtml(row, conclusaoCustom),
             custom_fields: {
-                cf_tipo_de_atendimento: "Campo",
-                cf_localidade: String(dados.juncao),
-                cf_ocorreu_sada_no_estoque: false, 
-                cf_se_ocorreu_sada_estoque_informar_o_id: "ñ",
-                cf_ticket_interno_clienteoperadora: "ñ"
+                cf_localidade: localidadeTexto,
+                cf_ticket_interno_clienteoperadora: chamadoInterno || termoAlvo,
+                cf_ocorreu_sada_no_estoque: false,
+                cf_se_ocorreu_sada_estoque_informar_o_id: "ñ"
             }
         };
 
         const res = await api.post('/tickets', payload);
-        ctx.reply(`✅ Ticket FASE 2 #${res.data.id} criado!\n📍 Agência: ${juncao} - ${dados.nome}\n🔗 https://${process.env.FRESHDESK_DOMAIN}.freshdesk.com/a/tickets/${res.data.id}`);
+        await ctx.reply(
+            `✅ Ticket PROATIVO #${res.data.id} criado!\n` +
+            `📍 Agência: ${agenciaExibicao}\n` +
+            `🔗 https://${process.env.FRESHDESK_DOMAIN}.freshdesk.com/a/tickets/${res.data.id}`
+        );
     } catch (error) {
-        console.error("❌ Erro /fase2:", error.response?.data || error.message);
-        ctx.reply(`❌ Erro Freshdesk: ${JSON.stringify(error.response?.data?.errors || error.message)}`);
+        console.error('❌ Erro /proativo:', error.response?.data || error.message);
+        await ctx.reply(`❌ Erro ao criar ticket: ${JSON.stringify(error.response?.data?.errors || error.message)}`);
     }
 });
 
-// ---------------- COMANDO /campo (CAMPO) ----------------
-bot.command('campo', async (ctx) => {
-    const args = ctx.message.text.trim().split(/\s+/);
-    if (args.length < 2) return ctx.reply('⚠️ Use: /campo [Junção]');
+bot.launch().then(() => console.log('🤖 Bot Proativo Online!'));
 
-    const juncao = args[1];
-    console.log(`\n🔍 [LOG] Buscando dados para /campo na junção: "${juncao}"...`);
-    
-    ctx.reply(`⏳ Criando ticket de CAMPO para: ${juncao}...`);
-
-    try {
-        const dados = await buscarNoCsv(juncao);
-        
-        if (!dados) {
-            console.log(`❌ [LOG] Junção ${juncao} NÃO foi encontrada em nenhuma planilha.`);
-            return ctx.reply(`❌ Junção ${juncao} não encontrada nas planilhas.`);
-        }
-
-        console.log(`✅ [LOG] Dados encontrados na Fase ${dados.fase}:`, dados);
-
-        const bairro = dados.bairro ? dados.bairro : 'N/A';
-        const cep = dados.cep ? dados.cep : 'N/A';
-
-        const descriptionHtml = `Abaixo dados para Bradesco Migração - CAMPO - Agência: ${dados.juncao}<br>` +
-            `Endereço: ${dados.rua}, ${dados.numero}, ${dados.cidade}, ${dados.uf}<br>` +
-            `Técnico GOWIFI<br><br>` +
-            `<b>Cliente:</b> BRADESCO MIGRADO<br>` +
-            `<b>Localidade:</b> ${dados.juncao} - ${dados.nome}<br>` +
-            `<b>Serviço:</b> INSTALAÇÃO<br>` +
-            `<b>Operadora:</b> CLARO EMPRESAS<br>` +
-            `<b>Endereço:</b> ${dados.rua}, ${dados.numero}<br>` +
-            `<b>Bairro:</b> ${bairro}<br>` + 
-            `<b>Cidade:</b> ${dados.cidade}<br>` +
-            `<b>UF:</b> ${dados.uf}<br>` +
-            `<b>CEP:</b> ${cep}<br>` +
-            `<b>DATA/HORA:</b><br>` + 
-            `<b>Ticket:</b> <br>` +
-            `<b>OBS:</b> Levar notebook, 4g, patch cords (para testar o link), ferramentas (chave de fenda/Philips, buchas e parafusos), escada.<br>` +
-            `<b>Equipamentos a serem instalados:</b> Roteador Mikrotik no Rack do Projeto / Antena Unifi na área de atendimento a clientes<br>` +
-            `<b>CONTATO:</b> GER. ADM`;
-
-        const payload = {
-            subject: `Bradesco Migração - CAMPO - Agência: ${dados.juncao} - ${dados.nome}`,
-            email: "diego.novais@claro.com.br",
-            cc_emails: LISTA_CC,
-            priority: 1, 
-            status: 3, 
-            type: "BRADESCO MIGRADO",
-            group_id: 47000659864,
-            description: descriptionHtml,
-            custom_fields: { 
-                cf_tipo_de_atendimento: "Campo", 
-                cf_localidade: String(dados.juncao),
-                cf_ocorreu_sada_no_estoque: false, 
-                cf_se_ocorreu_sada_estoque_informar_o_id: "ñ",
-                cf_ticket_interno_clienteoperadora: "ñ"
-            }
-        };
-
-        const res = await api.post('/tickets', payload);
-        console.log(`🚀 [LOG] Ticket criado com sucesso! ID: ${res.data.id}`);
-        ctx.reply(`✅ TICKET DE CAMPO #${res.data.id} criado!\n📍 Agência: ${dados.juncao} - ${dados.nome}\n🔗 https://${process.env.FRESHDESK_DOMAIN}.freshdesk.com/a/tickets/${res.data.id}`);
-    } catch (error) {
-        console.error("❌ [LOG ERRO /campo]:", error.response?.data || error.message);
-        ctx.reply(`❌ Erro Freshdesk: ${JSON.stringify(error.response?.data?.errors || error.message)}`);
-    }
-});
-
-bot.launch().then(() => console.log('🤖 Bot Online!'));
+process.once('SIGINT', () => bot.stop('SIGINT'));
+process.once('SIGTERM', () => bot.stop('SIGTERM'));
